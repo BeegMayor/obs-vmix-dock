@@ -1,0 +1,64 @@
+name: Build Windows plugin
+run-name: Build ${{ github.ref_name }}
+
+on:
+  push:
+    branches: [main]
+    tags: ['*']
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read name and version
+        id: spec
+        run: |
+          $Spec = Get-Content -Path buildspec.json -Raw | ConvertFrom-Json
+          "name=$($Spec.name)" >> $env:GITHUB_OUTPUT
+          "version=$($Spec.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Check the tile layout maths
+        run: |
+          $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $Vs = & $VsWhere -latest -property installationPath
+          cmd /c "`"$Vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c++17 /EHsc /W3 /WX /O2 /Isrc tests\layout-test.cpp /Fe:layout-test.exe /Fo:layout-test.obj && layout-test.exe"
+          if ( $LASTEXITCODE -ne 0 ) { exit 1 }
+
+      - name: Build
+        run: .github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo
+
+      - name: Package
+        run: .github/scripts/Package-Windows.ps1 -Target x64 -Configuration RelWithDebInfo
+
+      # GitHub always zips an artifact, so the folder is uploaded and the download is one zip, not a zip in a zip.
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.spec.outputs.name }}-${{ steps.spec.outputs.version }}-windows-x64
+          path: release/RelWithDebInfo
+          if-no-files-found: error
+
+      - name: Create release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem release/*.zip).FullName --title "$env:GITHUB_REF_NAME" --generate-notes
+          if ( $LASTEXITCODE -ne 0 ) { exit 1 }
