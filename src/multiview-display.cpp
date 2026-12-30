@@ -40,7 +40,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif !defined(__APPLE__)
+#elif defined(__APPLE__)
+#include <objc/objc.h>
+#else
 #include <obs-nix-platform.h>
 #endif
 
