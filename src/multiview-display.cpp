@@ -40,6 +40,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <objc/objc.h>
 #else
 #include <obs-nix-platform.h>
 #endif
@@ -209,6 +211,8 @@ void MultiviewDisplay::createDisplay()
 	info.zsformat = GS_ZS_NONE;
 #ifdef _WIN32
 	info.window.hwnd = reinterpret_cast<HWND>(m_window->winId());
+#elif defined(__APPLE__)
+	info.window.view = reinterpret_cast<id>(m_window->winId());
 #else
 	if (obs_get_nix_platform() != OBS_NIX_PLATFORM_X11_EGL)
 		return;

@@ -1,4 +1,4 @@
-name: Build Windows plugin
+name: Build Windows and macOS plugin
 run-name: Build ${{ github.ref_name }}
 
 on:
@@ -47,18 +47,88 @@ jobs:
       - name: Package
         run: .github/scripts/Package-Windows.ps1 -Target x64 -Configuration RelWithDebInfo
 
-      # GitHub always zips an artifact, so the folder is uploaded and the download is one zip, not a zip in a zip.
-      - name: Upload plugin
+      - name: Upload Windows plugin
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.spec.outputs.name }}-${{ steps.spec.outputs.version }}-windows-x64
           path: release/RelWithDebInfo
           if-no-files-found: error
 
-      - name: Create release
+      - name: Keep Windows release archive
         if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS Universal (Apple Silicon + Intel)
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: zsh --no-rcs --errexit --pipefail {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read name and version
+        id: spec
+        run: |
+          print "name=$(jq -r .name buildspec.json)" >> $GITHUB_OUTPUT
+          print "version=$(jq -r .version buildspec.json)" >> $GITHUB_OUTPUT
+
+      - name: Check the tile layout maths
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Werror -Isrc tests/layout-test.cpp -o "${RUNNER_TEMP}/layout-test"
+          "${RUNNER_TEMP}/layout-test"
+
+      - name: Configure
+        run: cmake --preset macos-ci
+
+      - name: Build
+        run: cmake --build --preset macos-ci --config RelWithDebInfo --parallel
+
+      - name: Install and package
+        run: cmake --install build_macos --config RelWithDebInfo --prefix "${GITHUB_WORKSPACE}/release/RelWithDebInfo"
+
+      - name: Verify universal plugin bundle
+        run: |
+          plugin="release/RelWithDebInfo/${{ steps.spec.outputs.name }}.plugin"
+          lipo "${plugin}/Contents/MacOS/${{ steps.spec.outputs.name }}" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "${plugin}"
+          test -f "${plugin}/Contents/Resources/locale/en-US.ini"
+          test -f "release/RelWithDebInfo/${{ steps.spec.outputs.name }}.pkg"
+
+      - name: Upload macOS installer and plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.spec.outputs.name }}-${{ steps.spec.outputs.version }}-macos
+          path: |
+            release/RelWithDebInfo/*.pkg
+            release/RelWithDebInfo/*.plugin
+          if-no-files-found: error
+
+      - name: Keep macOS release installer
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release/RelWithDebInfo/*.pkg
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub release
+    if: github.ref_type == 'tag'
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{release-windows,release-macos}'
+          merge-multiple: true
+          path: files
+      - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create $env:GITHUB_REF_NAME (Get-ChildItem release/*.zip).FullName --title "$env:GITHUB_REF_NAME" --generate-notes
-          if ( $LASTEXITCODE -ne 0 ) { exit 1 }
+        run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
